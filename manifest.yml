@@ -51,9 +51,9 @@ applications:
       SETTINGS_PASSWORD: ((SETTINGS_PASSWORD))
       SETTINGS_SALT: ((SETTINGS_SALT))
 
-  # the vue spa, served by nginx (a paketo image built by the client's own workflow). the only
-  # thing it reads is where the api is, which nginx hands the spa as /config.js; none of the
-  # secrets.
+  # the studio's web build, served by nginx (a paketo image built by client-compose's own
+  # workflow; client-vue's, run by hand, builds the vue one to roll back to). the only thing it
+  # reads is where the api is, which nginx hands it as /config.js; none of the secrets.
   - name: client
     docker:
       image: ((registry))/client@((client-digest))
