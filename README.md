@@ -16,7 +16,7 @@ bin/deploy.sh                  # every app, or name some: bin/deploy.sh gateway 
 
 Mogul's foundation is mypaas (`bosh-platform-installer/mypaas.env`, `api.cf.mypaas.online`), and `vars/mypaas.yml` is the default; `--vars vars/<foundation>.yml` names another.
 
-The GitHub Actions workflow deploys all four apps on a push to this repository's `main` branch, a manual run, or an `update-event` repository dispatch. The client build sends that dispatch directly; the api, gateway and processors builds send it through `github-actions-setup-container-build-env`. Concurrent deploys queue so a later build cannot overlap a deployment already in progress. GitHub Actions uses the vars file its `VARS_FILE` names, `vars/mypaas.yml`, which also holds the foundation's API (`cf-api`).
+The GitHub Actions workflow deploys all four apps on a push to this repository's `main` branch, a manual run, or an `update-event` repository dispatch. The client build sends that dispatch directly; the api, gateway and processors builds send it through `github-actions-setup-container-build-env`. Concurrent deploys queue so a later build cannot overlap a deployment already in progress. A push that changes only `versions.properties` does not deploy (see below). GitHub Actions uses the vars file its `VARS_FILE` names, `vars/mypaas.yml`, which also holds the foundation's API (`cf-api`).
 
 `bin/deploy.sh` pins each app's `:latest` to its current digest (as kbld does for GKE), and runs `cf push --strategy rolling` for each app named, into the org and space the vars file names (`mogul` / `production`), creating them the first time.
 It hides the manifest diff `cf push` prints, because that diff includes the environment.
@@ -30,6 +30,17 @@ It hides the manifest diff `cf push` prints, because that diff includes the envi
 | `redirect/` | a few lines of Go, pushed with the Go buildpack: answers the bare domain with a 302 to `https://<gateway-host>.<domain>`, keeping the path and query |
 | `bin/deploy.sh` | resolves digests, writes the secrets to a temporary vars file, pushes |
 | `bin/env-from-bitwarden.sh` | exports production's secrets from the Bitwarden item `mogul-production-secrets`; sourced |
+| `versions.properties` | the one version of each shared library (`utils`, `storage`, `jobrunr`, `settings-client`) that every app builds against |
+
+## Library versions
+
+The apps never build against a snapshot.
+Each push to a library's `main` publishes a release, `1.0.<run number>`, and sends a `library-released` dispatch here.
+`.github/workflows/record-library-release.yaml` commits the new version to `versions.properties`, then sends `library-released` to each app whose `pom.xml` uses that library's version property.
+Each app rebuilds with the versions in this file, through `github-actions-setup-jvm-build-env` with `pin_versions: 'true'`, and its `update-event` deploys it.
+The commit to `versions.properties` is pushed with `GITHUB_TOKEN`, which starts no workflow, and the deploy workflow ignores pushes that change only that file, because the images are not rebuilt yet at that point.
+To roll a library back, set its line here by hand and rerun the builds of the apps that use it.
+A new library needs its line added here by hand before its first release; the workflow refuses a library this file does not name.
 
 ## Mapping from the GKE pipeline
 

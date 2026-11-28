@@ -5,6 +5,8 @@ on:
     types: [update-event]
   push:
     branches: [main]
+    # a new pin means the apps must be rebuilt first; their builds send update-event when they are done
+    paths-ignore: [versions.properties]
   workflow_dispatch:
 
 concurrency:

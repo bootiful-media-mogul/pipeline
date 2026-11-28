@@ -1,0 +1,60 @@
+name: Record a library release
+
+# a library's CI sends this after it publishes a release. this pins the release in versions.properties,
+# then asks every app that uses the library to rebuild against it. the rebuilt apps send update-event,
+# which deploys them; committing the pin deploys nothing by itself, because the images are still the old ones.
+on:
+  repository_dispatch:
+    types: [library-released]
+
+concurrency:
+  group: versions
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    name: Pin and rebuild
+    runs-on: ubuntu-24.04
+    env:
+      LIBRARY: ${{ github.event.client_payload.library }}
+      VERSION: ${{ github.event.client_payload.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pin the release
+        run: |
+          set -euo pipefail
+          [[ "$LIBRARY" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::not a library name: $LIBRARY"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release version: $VERSION"; exit 1; }
+          grep -q "^${LIBRARY}\.version=" versions.properties ||
+            { echo "::error::versions.properties has no line for $LIBRARY; add one by hand first"; exit 1; }
+          sed -i "s/^${LIBRARY}\.version=.*/${LIBRARY}.version=${VERSION}/" versions.properties
+          if git diff --quiet; then
+            echo "$LIBRARY is already pinned to $VERSION"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "pin $LIBRARY $VERSION"
+          # pushed with GITHUB_TOKEN, which starts no workflow, so this does not deploy
+          git push
+
+      - name: Rebuild the apps that use it
+        env:
+          GH_TOKEN: ${{ secrets.MOGUL_GITHUB_PACKAGES_PERSONAL_ACCESS_TOKEN }}
+        run: |
+          set -euo pipefail
+          for app in api gateway processors; do
+            # an app uses the library if its pom takes the version from versions.properties
+            if gh api "repos/bootiful-media-mogul/$app/contents/pom.xml" -H 'Accept: application/vnd.github.raw' |
+                grep -qF "\${${LIBRARY}.version}"; then
+              echo "rebuilding $app"
+              gh api "repos/bootiful-media-mogul/$app/dispatches" \
+                -f event_type=library-released \
+                -f "client_payload[library]=${LIBRARY}" \
+                -f "client_payload[version]=${VERSION}"
+            fi
+          done
