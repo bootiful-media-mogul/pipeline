@@ -7,10 +7,8 @@ on:
   repository_dispatch:
     types: [library-released]
 
-concurrency:
-  group: versions
-  cancel-in-progress: false
-
+# no concurrency group: a group keeps only one pending run and cancels the rest, which would drop pins
+# when several libraries release at once. the pin step retries against the latest main instead.
 permissions:
   contents: write
 
@@ -29,18 +27,33 @@ jobs:
           set -euo pipefail
           [[ "$LIBRARY" =~ ^[a-z][a-z0-9-]*$ ]] || { echo "::error::not a library name: $LIBRARY"; exit 1; }
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a release version: $VERSION"; exit 1; }
-          grep -q "^${LIBRARY}\.version=" versions.properties ||
-            { echo "::error::versions.properties has no line for $LIBRARY; add one by hand first"; exit 1; }
-          sed -i "s/^${LIBRARY}\.version=.*/${LIBRARY}.version=${VERSION}/" versions.properties
-          if git diff --quiet; then
-            echo "$LIBRARY is already pinned to $VERSION"
-            exit 0
-          fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -am "pin $LIBRARY $VERSION"
-          # pushed with GITHUB_TOKEN, which starts no workflow, so this does not deploy
-          git push
+          # a repository_dispatch checkout is main as it was when the event was sent, and other releases
+          # may have pinned since, so every attempt starts from the latest main and a rejected push retries.
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            git fetch --quiet origin main
+            git reset --quiet --hard origin/main
+            grep -q "^${LIBRARY}\.version=" versions.properties ||
+              { echo "::error::versions.properties has no line for $LIBRARY; add one by hand first"; exit 1; }
+            current="$(sed -n "s/^${LIBRARY}\.version=//p" versions.properties)"
+            # releases of one library can arrive out of order; never move a pin backwards
+            if [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] &&
+                [[ "$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | tail -n1)" == "$current" ]]; then
+              echo "$LIBRARY is already pinned to $current, which is not older than $VERSION"
+              exit 0
+            fi
+            sed -i "s/^${LIBRARY}\.version=.*/${LIBRARY}.version=${VERSION}/" versions.properties
+            git commit --quiet -am "pin $LIBRARY $VERSION"
+            # pushed with GITHUB_TOKEN, which starts no workflow, so this does not deploy
+            if git push --quiet origin HEAD:main; then
+              exit 0
+            fi
+            echo "push rejected on attempt $attempt; retrying against the latest main"
+            sleep $((RANDOM % 5 + attempt))
+          done
+          echo "::error::could not pin $LIBRARY $VERSION"
+          exit 1
 
       - name: Rebuild the apps that use it
         env:
